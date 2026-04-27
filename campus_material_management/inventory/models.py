@@ -6,13 +6,16 @@ from materials.models import Material
 
 class StorageLocation(models.Model):
     """
-    库存位置模型，管理物资存放的仓库、货架等位置
+    库存位置模型，管理物资存放的仓库、货架、教室等位置
     """
     LOCATION_TYPES = (
         ('WAREHOUSE', '仓库'),
         ('SHELF', '货架'),
         ('CABINET', '文件柜'),
         ('ROOM', '房间'),
+        ('CLASSROOM', '教室'),
+        ('LABORATORY', '实验室'),
+        ('OFFICE', '办公室'),
         ('OTHER', '其他位置'),
     )
     
@@ -23,6 +26,8 @@ class StorageLocation(models.Model):
                                 related_name='children', verbose_name='上级位置')
     department = models.ForeignKey(Department, on_delete=models.SET_NULL, null=True, blank=True,
                                     related_name='storage_locations', verbose_name='所属部门')
+    classroom = models.ForeignKey('departments.Classroom', on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='storage_locations', verbose_name='关联教室')
     manager = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
                                 related_name='managed_locations', verbose_name='位置管理员')
     description = models.TextField(blank=True, verbose_name='位置描述')
@@ -38,6 +43,14 @@ class StorageLocation(models.Model):
     
     def __str__(self):
         return f"{self.code} - {self.name}"
+    
+    def get_full_path(self):
+        path = [self.name]
+        current = self.parent
+        while current:
+            path.insert(0, current.name)
+            current = current.parent
+        return ' > '.join(path)
 
 
 class InventoryRecord(models.Model):

@@ -19,6 +19,9 @@ class ApprovalFlow(models.Model):
         ('WRITEOFF', '损耗核销'),
         ('BUDGET', '预算调整'),
         ('INVENTORY_CHECK', '盘点调整'),
+        ('EQUIPMENT_ALLOCATION', '设备分配'),
+        ('REPAIR', '维修报修'),
+        ('DISPOSAL', '报废处置'),
     )
     
     name = models.CharField(max_length=100, verbose_name='流程名称')
@@ -614,5 +617,366 @@ class WriteOffOrderItem(models.Model):
     
     def save(self, *args, **kwargs):
         if not self.total_amount:
+            self.total_amount = self.quantity * self.unit_price
+        super().save(*args, **kwargs)
+
+
+class EquipmentAllocation(models.Model):
+    """
+    设备分配单模型 - 用于将设备从仓库分配到教室/实验室
+    """
+    STATUS_CHOICES = (
+        ('DRAFT', '草稿'),
+        ('SUBMITTED', '已提交'),
+        ('APPROVING', '审批中'),
+        ('APPROVED', '已批准'),
+        ('ALLOCATED', '已分配'),
+        ('RETURNED', '已归还'),
+        ('CANCELLED', '已取消'),
+    )
+    
+    ALLOCATION_TYPES = (
+        ('PERMANENT', '永久分配'),
+        ('TEMPORARY', '临时分配'),
+        ('SEMESTER', '学期分配'),
+    )
+    
+    allocation_no = models.CharField(max_length=50, unique=True, verbose_name='分配单号')
+    allocation_type = models.CharField(max_length=20, choices=ALLOCATION_TYPES, default='PERMANENT', verbose_name='分配类型')
+    department = models.ForeignKey(Department, on_delete=models.PROTECT,
+                                    related_name='allocations', verbose_name='申请部门')
+    applicant = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                                    related_name='allocations', verbose_name='申请人')
+    title = models.CharField(max_length=200, verbose_name='分配事由')
+    purpose = models.TextField(blank=True, verbose_name='用途说明')
+    
+    from_location = models.ForeignKey(StorageLocation, on_delete=models.PROTECT,
+                                        related_name='outgoing_allocations', verbose_name='调出位置')
+    to_classroom = models.ForeignKey('departments.Classroom', on_delete=models.PROTECT,
+                                        related_name='incoming_allocations', verbose_name='目标教室')
+    to_location = models.ForeignKey(StorageLocation, on_delete=models.SET_NULL, null=True, blank=True,
+                                        related_name='incoming_allocations', verbose_name='目标存放位置')
+    
+    expected_return_date = models.DateField(null=True, blank=True, verbose_name='预计归还日期（临时分配）')
+    actual_return_date = models.DateField(null=True, blank=True, verbose_name='实际归还日期')
+    
+    total_amount = models.DecimalField(max_digits=15, decimal_places=2, default=0, verbose_name='总金额')
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='DRAFT', verbose_name='状态')
+    current_approval_node = models.ForeignKey(ApprovalNode, on_delete=models.SET_NULL, null=True, blank=True,
+                                                related_name='pending_allocations', verbose_name='当前审批节点')
+    
+    allocated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                        related_name='allocated_orders', verbose_name='分配执行人')
+    allocated_at = models.DateTimeField(null=True, blank=True, verbose_name='分配时间')
+    
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='更新时间')
+    submitted_at = models.DateTimeField(null=True, blank=True, verbose_name='提交时间')
+    completed_at = models.DateTimeField(null=True, blank=True, verbose_name='完成时间')
+    
+    class Meta:
+        verbose_name = '设备分配单'
+        verbose_name_plural = '设备分配单管理'
+        ordering = ['-created_at']
+    
+    def __str__(self):
+        return f"{self.allocation_no} - {self.title}"
+    
+    def save(self, *args, **kwargs):
+        if not self.allocation_no:
+            from datetime import datetime
+            today = datetime.now()
+            count = EquipmentAllocation.objects.filter(created_at__year=today.year, 
+                                                        created_at__month=today.month).count() + 1
+            self.allocation_no = f"ALC{today.strftime('%Y%m')}{count:04d}"
+        super().save(*args, **kwargs)
+
+
+class EquipmentAllocationItem(models.Model):
+    """
+    设备分配明细模型
+    """
+    allocation = models.ForeignKey(EquipmentAllocation, on_delete=models.CASCADE,
+                                        related_name='items', verbose_name='所属分配单')
+    material = models.ForeignKey(Material, on_delete=models.PROTECT,
+                                    related_name='allocation_items', verbose_name='设备')
+    quantity = models.IntegerField(verbose_name='分配数量')
+    unit_price = models.DecimalField(max_digits=12, decimal_places=2, verbose_name='单价')
+    total_amount = models.DecimalField(max_digits=15, decimal_places=2, verbose_name='总金额')
+    
+    serial_numbers = models.TextField(blank=True, verbose_name='设备序列号列表')
+    returned_quantity = models.IntegerField(default=0, verbose_name='已归还数量')
+    
+    remark = models.CharField(max_length=200, blank=True, verbose_name='备注')
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
+    
+    class Meta:
+        verbose_name = '设备分配明细'
+        verbose_name_plural = '设备分配明细管理'
+        ordering = ['id']
+    
+    def __str__(self):
+        return f"{self.allocation.allocation_no} - {self.material.name} - {self.quantity}"
+    
+    def save(self, *args, **kwargs):
+        if not self.total_amount:
+            self.total_amount = self.quantity * self.unit_price
+        super().save(*args, **kwargs)
+
+
+class RepairOrder(models.Model):
+    """
+    维修报修单模型
+    """
+    STATUS_CHOICES = (
+        ('DRAFT', '草稿'),
+        ('SUBMITTED', '已提交'),
+        ('APPROVING', '审批中'),
+        ('APPROVED', '已批准'),
+        ('ASSIGNED', '已派单'),
+        ('IN_PROGRESS', '维修中'),
+        ('PENDING_PART', '待配件'),
+        ('COMPLETED', '已完成'),
+        ('VERIFIED', '已验收'),
+        ('CANCELLED', '已取消'),
+    )
+    
+    URGENCY_LEVELS = (
+        ('LOW', '低'),
+        ('MEDIUM', '中'),
+        ('HIGH', '高'),
+        ('URGENT', '紧急'),
+    )
+    
+    REPAIR_TYPES = (
+        ('CORRECTIVE', '故障维修'),
+        ('PREVENTIVE', '预防性维修'),
+        ('UPGRADE', '升级改造'),
+        ('CALIBRATION', '校准调试'),
+        ('OTHER', '其他'),
+    )
+    
+    repair_no = models.CharField(max_length=50, unique=True, verbose_name='报修单号')
+    department = models.ForeignKey(Department, on_delete=models.PROTECT,
+                                    related_name='repair_orders', verbose_name='报修部门')
+    reporter = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                                    related_name='reported_repairs', verbose_name='报修人')
+    title = models.CharField(max_length=200, verbose_name='报修标题')
+    description = models.TextField(verbose_name='故障描述')
+    
+    material = models.ForeignKey(Material, on_delete=models.PROTECT,
+                                    related_name='repair_orders', verbose_name='故障设备')
+    location = models.ForeignKey(StorageLocation, on_delete=models.PROTECT,
+                                    related_name='repair_orders', verbose_name='设备位置')
+    classroom = models.ForeignKey('departments.Classroom', on_delete=models.SET_NULL, null=True, blank=True,
+                                    related_name='repair_orders', verbose_name='所在教室')
+    
+    repair_type = models.CharField(max_length=20, choices=REPAIR_TYPES, default='CORRECTIVE', verbose_name='维修类型')
+    urgency = models.CharField(max_length=20, choices=URGENCY_LEVELS, default='MEDIUM', verbose_name='紧急程度')
+    
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='DRAFT', verbose_name='状态')
+    current_approval_node = models.ForeignKey(ApprovalNode, on_delete=models.SET_NULL, null=True, blank=True,
+                                                related_name='pending_repairs', verbose_name='当前审批节点')
+    
+    assigned_to = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                        related_name='assigned_repairs', verbose_name='维修人员')
+    assigned_at = models.DateTimeField(null=True, blank=True, verbose_name='派单时间')
+    
+    diagnosis = models.TextField(blank=True, verbose_name='故障诊断')
+    solution = models.TextField(blank=True, verbose_name='维修方案')
+    
+    estimated_cost = models.DecimalField(max_digits=12, decimal_places=2, default=0, verbose_name='预估费用')
+    actual_cost = models.DecimalField(max_digits=12, decimal_places=2, default=0, verbose_name='实际费用')
+    
+    start_time = models.DateTimeField(null=True, blank=True, verbose_name='开始维修时间')
+    end_time = models.DateTimeField(null=True, blank=True, verbose_name='完成维修时间')
+    
+    verified_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                        related_name='verified_repairs', verbose_name='验收人')
+    verified_at = models.DateTimeField(null=True, blank=True, verbose_name='验收时间')
+    verification_result = models.TextField(blank=True, verbose_name='验收结果')
+    
+    remark = models.TextField(blank=True, verbose_name='备注')
+    
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='更新时间')
+    submitted_at = models.DateTimeField(null=True, blank=True, verbose_name='提交时间')
+    
+    class Meta:
+        verbose_name = '维修报修单'
+        verbose_name_plural = '维修报修单管理'
+        ordering = ['-created_at', '-urgency']
+    
+    def __str__(self):
+        return f"{self.repair_no} - {self.title}"
+    
+    def save(self, *args, **kwargs):
+        if not self.repair_no:
+            from datetime import datetime
+            today = datetime.now()
+            count = RepairOrder.objects.filter(created_at__year=today.year, 
+                                                created_at__month=today.month).count() + 1
+            self.repair_no = f"RPR{today.strftime('%Y%m')}{count:04d}"
+        super().save(*args, **kwargs)
+
+
+class RepairPart(models.Model):
+    """
+    维修配件使用记录模型
+    """
+    repair_order = models.ForeignKey(RepairOrder, on_delete=models.CASCADE,
+                                        related_name='parts', verbose_name='所属维修单')
+    material = models.ForeignKey(Material, on_delete=models.PROTECT,
+                                    related_name='repair_parts', verbose_name='配件')
+    location = models.ForeignKey(StorageLocation, on_delete=models.PROTECT,
+                                    related_name='repair_parts', verbose_name='出库位置')
+    quantity = models.IntegerField(verbose_name='使用数量')
+    unit_price = models.DecimalField(max_digits=12, decimal_places=2, verbose_name='单价')
+    total_amount = models.DecimalField(max_digits=15, decimal_places=2, verbose_name='总金额')
+    remark = models.CharField(max_length=200, blank=True, verbose_name='备注')
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
+    
+    class Meta:
+        verbose_name = '维修配件'
+        verbose_name_plural = '维修配件管理'
+        ordering = ['id']
+    
+    def __str__(self):
+        return f"{self.repair_order.repair_no} - {self.material.name} - {self.quantity}"
+    
+    def save(self, *args, **kwargs):
+        if not self.total_amount:
+            self.total_amount = self.quantity * self.unit_price
+        super().save(*args, **kwargs)
+
+
+class DisposalOrder(models.Model):
+    """
+    报废处置单模型
+    """
+    STATUS_CHOICES = (
+        ('DRAFT', '草稿'),
+        ('SUBMITTED', '已提交'),
+        ('APPROVING', '审批中'),
+        ('APPROVED', '已批准'),
+        ('PROCESSING', '处置中'),
+        ('COMPLETED', '已完成'),
+        ('CANCELLED', '已取消'),
+    )
+    
+    DISPOSAL_TYPES = (
+        ('SCRAP', '报废'),
+        ('DONATION', '捐赠'),
+        ('SALE', '出售'),
+        ('TRANSFER', '调拨'),
+        ('OTHER', '其他处置'),
+    )
+    
+    DISPOSAL_REASONS = (
+        ('OBSOLETE', '技术淘汰'),
+        ('DAMAGED', '损坏无法修复'),
+        ('EXPIRED', '使用年限到期'),
+        ('SAFETY', '安全隐患'),
+        ('UPGRADE', '设备升级'),
+        ('OTHER', '其他原因'),
+    )
+    
+    disposal_no = models.CharField(max_length=50, unique=True, verbose_name='处置单号')
+    department = models.ForeignKey(Department, on_delete=models.PROTECT,
+                                    related_name='disposal_orders', verbose_name='申请部门')
+    applicant = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+                                    related_name='disposal_orders', verbose_name='申请人')
+    title = models.CharField(max_length=200, verbose_name='处置事由')
+    
+    disposal_type = models.CharField(max_length=20, choices=DISPOSAL_TYPES, default='SCRAP', verbose_name='处置类型')
+    disposal_reason = models.CharField(max_length=20, choices=DISPOSAL_REASONS, default='OBSOLETE', verbose_name='处置原因')
+    description = models.TextField(verbose_name='详细说明')
+    
+    total_quantity = models.IntegerField(default=0, verbose_name='设备总数')
+    total_original_value = models.DecimalField(max_digits=15, decimal_places=2, default=0, verbose_name='账面原值')
+    total_net_value = models.DecimalField(max_digits=15, decimal_places=2, default=0, verbose_name='账面净值')
+    estimated_disposal_value = models.DecimalField(max_digits=15, decimal_places=2, default=0, verbose_name='预估处置价值')
+    actual_disposal_value = models.DecimalField(max_digits=15, decimal_places=2, default=0, verbose_name='实际处置收入')
+    
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='DRAFT', verbose_name='状态')
+    current_approval_node = models.ForeignKey(ApprovalNode, on_delete=models.SET_NULL, null=True, blank=True,
+                                                related_name='pending_disposals', verbose_name='当前审批节点')
+    
+    disposal_method = models.TextField(blank=True, verbose_name='处置方式')
+    disposal_date = models.DateField(null=True, blank=True, verbose_name='处置日期')
+    disposal_company = models.CharField(max_length=200, blank=True, verbose_name='处置单位')
+    disposal_certificate = models.CharField(max_length=200, blank=True, verbose_name='处置凭证编号')
+    
+    executed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+                                        related_name='executed_disposals', verbose_name='处置执行人')
+    executed_at = models.DateTimeField(null=True, blank=True, verbose_name='执行时间')
+    
+    remark = models.TextField(blank=True, verbose_name='备注')
+    
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
+    updated_at = models.DateTimeField(auto_now=True, verbose_name='更新时间')
+    submitted_at = models.DateTimeField(null=True, blank=True, verbose_name='提交时间')
+    completed_at = models.DateTimeField(null=True, blank=True, verbose_name='完成时间')
+    
+    class Meta:
+        verbose_name = '报废处置单'
+        verbose_name_plural = '报废处置单管理'
+        ordering = ['-created_at']
+    
+    def __str__(self):
+        return f"{self.disposal_no} - {self.title}"
+    
+    def save(self, *args, **kwargs):
+        if not self.disposal_no:
+            from datetime import datetime
+            today = datetime.now()
+            count = DisposalOrder.objects.filter(created_at__year=today.year, 
+                                                    created_at__month=today.month).count() + 1
+            self.disposal_no = f"DSP{today.strftime('%Y%m')}{count:04d}"
+        super().save(*args, **kwargs)
+
+
+class DisposalOrderItem(models.Model):
+    """
+    报废处置明细模型
+    """
+    disposal_order = models.ForeignKey(DisposalOrder, on_delete=models.CASCADE,
+                                        related_name='items', verbose_name='所属处置单')
+    material = models.ForeignKey(Material, on_delete=models.PROTECT,
+                                    related_name='disposal_items', verbose_name='设备')
+    location = models.ForeignKey(StorageLocation, on_delete=models.PROTECT,
+                                    related_name='disposal_items', verbose_name='库存位置')
+    quantity = models.IntegerField(verbose_name='处置数量')
+    
+    serial_numbers = models.TextField(blank=True, verbose_name='设备序列号列表')
+    purchase_date = models.DateField(null=True, blank=True, verbose_name='购入日期')
+    original_value = models.DecimalField(max_digits=12, decimal_places=2, default=0, verbose_name='原值')
+    accumulated_depreciation = models.DecimalField(max_digits=12, decimal_places=2, default=0, verbose_name='累计折旧')
+    net_value = models.DecimalField(max_digits=12, decimal_places=2, default=0, verbose_name='净值')
+    
+    unit_price = models.DecimalField(max_digits=12, decimal_places=2, verbose_name='处置单价')
+    total_amount = models.DecimalField(max_digits=15, decimal_places=2, verbose_name='处置金额')
+    
+    condition = models.CharField(max_length=20, choices=[
+        ('NEW', '完好如新'),
+        ('GOOD', '状态良好'),
+        ('FAIR', '一般状态'),
+        ('DAMAGED', '有损坏'),
+        ('BROKEN', '已损坏'),
+    ], default='FAIR', verbose_name='设备状态')
+    
+    remark = models.TextField(blank=True, verbose_name='备注')
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name='创建时间')
+    
+    class Meta:
+        verbose_name = '报废处置明细'
+        verbose_name_plural = '报废处置明细管理'
+        ordering = ['id']
+    
+    def __str__(self):
+        return f"{self.disposal_order.disposal_no} - {self.material.name} - {self.quantity}"
+    
+    def save(self, *args, **kwargs):
+        if not self.total_amount and self.unit_price and self.quantity:
             self.total_amount = self.quantity * self.unit_price
         super().save(*args, **kwargs)

@@ -155,6 +155,9 @@ class TodoItem(models.Model):
         ('INVENTORY', '库存操作'),
         ('MAINTENANCE', '维保事项'),
         ('REPLACEMENT', '更换事项'),
+        ('REPAIR', '维修事项'),
+        ('ALLOCATION', '设备分配'),
+        ('DISPOSAL', '报废处置'),
         ('REPORT', '报表事项'),
         ('OTHER', '其他事项'),
     )
@@ -321,6 +324,11 @@ class AlertRecord(models.Model):
         ('REPLACEMENT_OVERDUE', '更换逾期'),
         ('ISSUE_OVERDUE', '领用逾期'),
         ('TASK_OVERDUE', '任务逾期'),
+        ('REPAIR_OVERDUE', '维修逾期'),
+        ('ALLOCATION_RETURN_DUE', '分配归还到期'),
+        ('WARRANTY_EXPIRY', '保修即将到期'),
+        ('LIFESPAN_EXPIRY', '使用寿命到期'),
+        ('EQUIPMENT_DAMAGED', '设备损坏'),
     )
     
     SEVERITY_LEVELS = (
