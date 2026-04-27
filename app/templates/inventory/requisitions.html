@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="row mb-4">
+    <div class="col">
+        <h2 class="mb-0"><i class="bi bi-cart-check me-2"></i>领用申请</h2>
+        <nav aria-label="breadcrumb">
+            <ol class="breadcrumb mb-0">
+                <li class="breadcrumb-item"><a href="{{ url_for('main.index') }}">首页</a></li>
+                <li class="breadcrumb-item active" aria-current="page">领用申请</li>
+            </ol>
+        </nav>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <h5 class="mb-0">领用申请列表</h5>
+        <a href="{{ url_for('inventory.new_requisition') }}" class="btn btn-primary btn-sm">
+            <i class="bi bi-plus-circle me-1"></i>新建申请
+        </a>
+    </div>
+    <div class="card-body">
+        {% if requisitions %}
+            <div class="table-responsive">
+                <table class="table table-hover">
+                    <thead>
+                        <tr>
+                            <th>ID</th>
+                            <th>物资</th>
+                            <th>申请数量</th>
+                            <th>申请人</th>
+                            <th>部门</th>
+                            <th>状态</th>
+                            <th>预计归还日期</th>
+                            <th>申请时间</th>
+                            <th>操作</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for req in requisitions %}
+                        <tr class="{% if req.is_overdue() %}table-warning{% endif %}">
+                            <td>{{ req.id }}</td>
+                            <td>
+                                <strong>{{ req.item.name }}</strong><br>
+                                <small class="text-muted">{{ req.item.code }}</small>
+                            </td>
+                            <td>{{ req.quantity }} {{ req.item.unit }}</td>
+                            <td>{{ req.requester.name }}</td>
+                            <td>{{ req.department.name }}</td>
+                            <td>
+                                <span class="badge 
+                                    {% if req.is_pending() or req.status == 'over_budget_pending' %}bg-warning
+                                    {% elif req.is_approved() %}bg-info
+                                    {% elif req.is_issued() %}bg-success
+                                    {% elif req.is_returned() %}bg-secondary
+                                    {% elif req.is_rejected() %}bg-danger{% endif %}">
+                                    {% if req.is_pending() %}待审批
+                                    {% elif req.status == 'over_budget_pending' %}超预算待审批
+                                    {% elif req.is_approved() %}已批准
+                                    {% elif req.is_issued() %}已发放
+                                    {% elif req.is_returned() %}已归还
+                                    {% elif req.is_rejected() %}已驳回{% endif %}
+                                </span>
+                                {% if req.is_overdue() %}
+                                    <span class="badge bg-danger ms-1">逾期</span>
+                                {% endif %}
+                            </td>
+                            <td>{{ req.expected_return_date.strftime('%Y-%m-%d') if req.expected_return_date else '-' }}</td>
+                            <td>{{ req.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+                            <td>
+                                <a href="{{ url_for('inventory.view_requisition', id=req.id) }}" class="btn btn-sm btn-outline-info">查看</a>
+                                {% if current_user.is_approver() and (req.is_pending() or req.status == 'over_budget_pending') %}
+                                <a href="{{ url_for('inventory.approve_requisition', id=req.id) }}" class="btn btn-sm btn-outline-success">审批</a>
+                                {% endif %}
+                                {% if current_user.is_manager() and req.is_approved() %}
+                                <form action="{{ url_for('inventory.issue_requisition', id=req.id) }}" method="POST" class="d-inline">
+                                    <button type="submit" class="btn btn-sm btn-outline-primary" onclick="return confirm('确认发放？')">发放</button>
+                                </form>
+                                {% endif %}
+                                {% if req.is_issued() %}
+                                <a href="{{ url_for('inventory.new_return', requisition_id=req.id) }}" class="btn btn-sm btn-outline-warning">归还</a>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="text-muted text-center py-5">暂无领用申请</p>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}

@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="row mb-4">
+    <div class="col">
+        <h2 class="mb-0"><i class="bi bi-people me-2"></i>用户管理</h2>
+        <nav aria-label="breadcrumb">
+            <ol class="breadcrumb mb-0">
+                <li class="breadcrumb-item"><a href="{{ url_for('main.index') }}">首页</a></li>
+                <li class="breadcrumb-item active" aria-current="page">用户管理</li>
+            </ol>
+        </nav>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <h5 class="mb-0">用户列表</h5>
+        <a href="{{ url_for('auth.register') }}" class="btn btn-primary btn-sm">
+            <i class="bi bi-person-plus me-1"></i>新增用户
+        </a>
+    </div>
+    <div class="card-body">
+        {% if users %}
+            <div class="table-responsive">
+                <table class="table table-hover">
+                    <thead>
+                        <tr>
+                            <th>ID</th>
+                            <th>用户名</th>
+                            <th>姓名</th>
+                            <th>邮箱</th>
+                            <th>电话</th>
+                            <th>角色</th>
+                            <th>部门</th>
+                            <th>注册时间</th>
+                            <th>操作</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for user in users %}
+                        <tr>
+                            <td>{{ user.id }}</td>
+                            <td><code>{{ user.username }}</code></td>
+                            <td><strong>{{ user.name }}</strong></td>
+                            <td>{{ user.email }}</td>
+                            <td>{{ user.phone or '-' }}</td>
+                            <td>
+                                <span class="badge 
+                                    {% if user.is_admin() %}bg-danger
+                                    {% elif user.is_manager() %}bg-primary
+                                    {% elif user.is_approver() %}bg-info
+                                    {% else %}bg-secondary{% endif %}">
+                                    {% if user.is_admin() %}超级管理员
+                                    {% elif user.is_manager() %}管理员
+                                    {% elif user.is_approver() %}审批人
+                                    {% else %}教职工{% endif %}
+                                </span>
+                            </td>
+                            <td>{{ user.department.name if user.department else '未分配' }}</td>
+                            <td>{{ user.created_at.strftime('%Y-%m-%d') }}</td>
+                            <td>
+                                <a href="{{ url_for('auth.edit_profile') }}" class="btn btn-sm btn-outline-primary">编辑</a>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="text-muted text-center py-5">暂无用户数据</p>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}

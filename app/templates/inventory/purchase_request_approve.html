@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="row mb-4">
+    <div class="col">
+        <h2 class="mb-0"><i class="bi bi-check-circle me-2"></i>审批采购申请</h2>
+        <nav aria-label="breadcrumb">
+            <ol class="breadcrumb mb-0">
+                <li class="breadcrumb-item"><a href="{{ url_for('main.index') }}">首页</a></li>
+                <li class="breadcrumb-item"><a href="{{ url_for('inventory.purchase_requests') }}">采购申请</a></li>
+                <li class="breadcrumb-item"><a href="{{ url_for('inventory.view_purchase_request', id=purchase_request.id) }}">详情</a></li>
+                <li class="breadcrumb-item active" aria-current="page">审批</li>
+            </ol>
+        </nav>
+    </div>
+</div>
+
+<div class="row">
+    <div class="col-md-6">
+        <div class="card">
+            <div class="card-header">
+                <h5 class="mb-0">申请信息</h5>
+            </div>
+            <div class="card-body">
+                <table class="table table-borderless">
+                    <tbody>
+                        <tr>
+                            <th style="width: 120px;">物资</th>
+                            <td>{{ purchase_request.item.name }}</td>
+                        </tr>
+                        <tr>
+                            <th>数量</th>
+                            <td>{{ purchase_request.quantity }} {{ purchase_request.item.unit }}</td>
+                        </tr>
+                        <tr>
+                            <th>预估单价</th>
+                            <td>¥{{ "%.2f"|format(purchase_request.estimated_price) }}</td>
+                        </tr>
+                        <tr>
+                            <th>申请人</th>
+                            <td>{{ purchase_request.requester.name }}</td>
+                        </tr>
+                        <tr>
+                            <th>申请用途</th>
+                            <td>{{ purchase_request.purpose }}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+    <div class="col-md-6">
+        <div class="card">
+            <div class="card-header">
+                <h5 class="mb-0">审批意见</h5>
+            </div>
+            <div class="card-body">
+                <form method="POST">
+                    {{ form.hidden_tag() }}
+                    <div class="mb-3">
+                        {{ form.decision.label(class="form-label") }}
+                        {{ form.decision(class="form-select") }}
+                        {% for error in form.decision.errors %}
+                            <span class="text-danger small">{{ error }}</span>
+                        {% endfor %}
+                    </div>
+                    <div class="mb-3" id="rejection-reason">
+                        {{ form.rejection_reason.label(class="form-label") }}
+                        {{ form.rejection_reason(class="form-control", rows=3) }}
+                        {% for error in form.rejection_reason.errors %}
+                            <span class="text-danger small">{{ error }}</span>
+                        {% endfor %}
+                    </div>
+                    <div class="d-grid gap-2 d-md-flex justify-content-md-end">
+                        <a href="{{ url_for('inventory.view_purchase_request', id=purchase_request.id) }}" class="btn btn-secondary me-md-2">取消</a>
+                        {{ form.submit(class="btn btn-primary") }}
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    document.addEventListener('DOMContentLoaded', function() {
+        const decisionSelect = document.querySelector('[name="decision"]');
+        const rejectionReason = document.getElementById('rejection-reason');
+
+        function toggleRejectionReason() {
+            if (decisionSelect.value === 'reject') {
+                rejectionReason.style.display = 'block';
+            } else {
+                rejectionReason.style.display = 'none';
+            }
+        }
+
+        toggleRejectionReason();
+        decisionSelect.addEventListener('change', toggleRejectionReason);
+    });
+</script>
+{% endblock %}
