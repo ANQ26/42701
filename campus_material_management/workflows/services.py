@@ -1,4 +1,5 @@
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 from django.core.exceptions import PermissionDenied, ValidationError
 from .models import (
@@ -12,6 +13,12 @@ from .models import (
 )
 from inventory.models import InventoryRecord, InventoryTransaction, InventoryFlowTrace
 from budgets.models import DepartmentBudget, BudgetTransaction
+from budgets.services import (
+    BudgetService,
+    RequisitionBudgetService,
+    IssueOrderBudgetService,
+    ReturnOrderBudgetService,
+)
 from notifications.models import Message, TodoItem, AlertRecord
 
 
@@ -132,12 +139,18 @@ class RequisitionService:
     def submit_requisition(requisition, user):
         """
         提交申领单
+        使用行锁防止并发超支
         """
         if requisition.status != 'DRAFT':
             raise ValidationError("只能提交草稿状态的申领单")
         
         if requisition.applicant != user and not user.is_dept_admin():
             raise PermissionDenied("您没有权限提交此申领单")
+        
+        if requisition.budget and requisition.total_amount > 0:
+            is_available, message = RequisitionBudgetService.on_requisition_submit(requisition, user)
+            if not is_available:
+                raise ValidationError(message)
         
         flow = WorkflowService.get_approval_flow('REQUISITION', requisition.department)
         if flow:
@@ -179,23 +192,6 @@ class RequisitionService:
         
         requisition.submitted_at = timezone.now()
         requisition.save()
-        
-        if requisition.budget:
-            BudgetTransaction.objects.create(
-                budget=requisition.budget,
-                transaction_type='RESERVE',
-                amount=requisition.total_amount,
-                before_amount=requisition.budget.get_available_amount(),
-                after_amount=requisition.budget.get_available_amount() - requisition.total_amount,
-                operator=user,
-                reference_type='Requisition',
-                reference_id=requisition.id,
-                reference_no=requisition.requisition_no,
-                remark='申领单提交，预留预算',
-            )
-            
-            requisition.budget.reserved_amount += requisition.total_amount
-            requisition.budget.save()
         
         return requisition
     
@@ -265,23 +261,7 @@ class RequisitionService:
             requisition.status = 'REJECTED'
             requisition.save()
             
-            if requisition.budget:
-                available_before = requisition.budget.get_available_amount()
-                requisition.budget.reserved_amount -= requisition.total_amount
-                requisition.budget.save()
-                
-                BudgetTransaction.objects.create(
-                    budget=requisition.budget,
-                    transaction_type='RELEASE',
-                    amount=requisition.total_amount,
-                    before_amount=available_before,
-                    after_amount=requisition.budget.get_available_amount(),
-                    operator=approver,
-                    reference_type='Requisition',
-                    reference_id=requisition.id,
-                    reference_no=requisition.requisition_no,
-                    remark='申领单被拒绝，释放预算',
-                )
+            RequisitionBudgetService.on_requisition_approve(requisition, approver, is_approved=False)
             
             Message.objects.create(
                 type='APPROVAL',
@@ -363,6 +343,7 @@ class RequisitionService:
     def cancel_requisition(requisition, user, reason=''):
         """
         取消申领单
+        使用行锁释放预算
         """
         if requisition.status not in ['DRAFT', 'SUBMITTED', 'APPROVING']:
             raise ValidationError("无法取消此状态的申领单")
@@ -373,23 +354,7 @@ class RequisitionService:
         requisition.status = 'WITHDRAWN'
         requisition.save()
         
-        if requisition.budget and requisition.status in ['SUBMITTED', 'APPROVING']:
-            available_before = requisition.budget.get_available_amount()
-            requisition.budget.reserved_amount -= requisition.total_amount
-            requisition.budget.save()
-            
-            BudgetTransaction.objects.create(
-                budget=requisition.budget,
-                transaction_type='RELEASE',
-                amount=requisition.total_amount,
-                before_amount=available_before,
-                after_amount=requisition.budget.get_available_amount(),
-                operator=user,
-                reference_type='Requisition',
-                reference_id=requisition.id,
-                reference_no=requisition.requisition_no,
-                remark='申领单取消，释放预算',
-            )
+        RequisitionBudgetService.on_requisition_cancel(requisition, user)
         
         return requisition
 
@@ -568,48 +533,9 @@ class InventoryService:
                 )
         
         if issue_order.budget:
-            available_before = issue_order.budget.get_available_amount()
-            
-            if issue_order.requisition:
-                issue_order.budget.reserved_amount -= issue_order.total_amount
-            
-            issue_order.budget.used_amount += issue_order.total_amount
-            issue_order.budget.save()
-            
-            BudgetTransaction.objects.create(
-                budget=issue_order.budget,
-                transaction_type='USE',
-                amount=issue_order.total_amount,
-                before_amount=available_before,
-                after_amount=issue_order.budget.get_available_amount(),
-                operator=operator,
-                reference_type='IssueOrder',
-                reference_id=issue_order.id,
-                reference_no=issue_order.issue_no,
-                remark='领用单出库，使用预算',
-            )
-            
-            if issue_order.budget.is_warning():
-                AlertRecord.objects.create(
-                    type='BUDGET_WARNING',
-                    severity='WARNING',
-                    title=f'预算预警：{issue_order.department.name}',
-                    message=f'部门 {issue_order.department.name} 的预算使用已达到 {issue_order.budget.get_usage_percentage():.2f}%，超过预警阈值 {issue_order.budget.warning_threshold}%。',
-                    department=issue_order.department,
-                    reference_type='DepartmentBudget',
-                    reference_id=issue_order.budget.id,
-                )
-            
-            if issue_order.budget.is_over_budget():
-                AlertRecord.objects.create(
-                    type='BUDGET_OVER',
-                    severity='DANGER',
-                    title=f'预算超支：{issue_order.department.name}',
-                    message=f'部门 {issue_order.department.name} 的预算已超支！可用余额：¥{issue_order.budget.get_available_amount()}。',
-                    department=issue_order.department,
-                    reference_type='DepartmentBudget',
-                    reference_id=issue_order.budget.id,
-                )
+            is_success, message = IssueOrderBudgetService.on_issue_issued(issue_order, operator)
+            if not is_success:
+                raise ValidationError(message)
         
         issue_order.status = 'ISSUED'
         issue_order.issued_by = operator
@@ -677,25 +603,8 @@ class InventoryService:
                 issue_item.return_quantity += item.quantity
                 issue_item.actual_return_date = timezone.now().date()
                 issue_item.save()
-                
-                if issue_item.issue_order.budget:
-                    return_amount = item.quantity * item.unit_price
-                    available_before = return_order.issue_order.budget.get_available_amount()
-                    return_order.issue_order.budget.used_amount -= return_amount
-                    return_order.issue_order.budget.save()
-                    
-                    BudgetTransaction.objects.create(
-                        budget=return_order.issue_order.budget,
-                        transaction_type='RETURN',
-                        amount=return_amount,
-                        before_amount=available_before,
-                        after_amount=return_order.issue_order.budget.get_available_amount(),
-                        operator=operator,
-                        reference_type='ReturnOrder',
-                        reference_id=return_order.id,
-                        reference_no=return_order.return_no,
-                        remark='物资归还，退回预算',
-                    )
+        
+        ReturnOrderBudgetService.on_return_completed(return_order, operator)
         
         return_order.status = 'RETURNED'
         return_order.received_by = operator
